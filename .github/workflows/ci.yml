@@ -47,13 +47,13 @@ jobs:
 
             - name: Install HDF5 (Windows)
               if: runner.os == 'Windows'
-              shell: bash
-              run: >
+              shell: pwsh
+              run: |
                   curl.exe --location --remote-name https://github.com/HDFGroup/hdf5/releases/download/hdf5_1.14.4.2/hdf5-1.14.4-2-win-vs2022_cl.zip
-                    unzip hdf5-1.14.4-2-win-vs2022_cl.zip
-                    unzip hdf5/HDF5-1.14.4-win64.zip
-                    echo "$GITHUB_WORKSPACE/HDF5-1.14.4-win64/bin/" >> $GITHUB_PATH
-                    echo $GITHUB_PATH
+                  Expand-Archive -Path hdf5-1.14.4-2-win-vs2022_cl.zip -DestinationPath . -Force
+                  Expand-Archive -Path hdf5/HDF5-1.14.4-win64.zip -DestinationPath . -Force
+                  "$env:GITHUB_WORKSPACE/HDF5-1.14.4-win64/bin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+                  Get-Content $env:GITHUB_PATH
 
             - name: h5dump version
               continue-on-error: true
