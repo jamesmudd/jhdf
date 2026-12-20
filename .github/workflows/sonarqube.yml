@@ -12,7 +12,8 @@ on:
 
 jobs:
     sonarqube:
-        if: ${{ secrets.SONAR_TOKEN != '' }}
+        # Secrets are unavailable for pull requests from forks, so skip those
+        if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
         runs-on: ubuntu-latest
         steps:
             - uses: actions/checkout@v7
