@@ -51,16 +51,15 @@ public class ExtensibleArrayIndex implements ChunkIndex {
 	private final int clientId;
 	private final boolean filtered; // If the chunks have filters applied
 	private final int numberOfElementsInIndexBlock;
-	private final int numberOfElements;
-	private final int numberOfSecondaryBlocks;
+	private final int maxIndexSet; // All chunks from this index on have not been written
+	private final int numberOfSecondaryBlockAddresses;
 	private final int blockOffsetSize;
 	private final int dataBlockSize;
 	private final int secondaryBlockSize;
 
 	private final List<Chunk> chunks;
 	private final int unfilteredChunkSize;
-	private final long[] datasetDimensions;
-	private final int[] chunkDimensions;
+	private final ArrayIndexLayout indexLayout;
 
 	private final int minNumberOfElementsInDataBlock;
 	private final ExtensibleArrayCounter dataBlockElementCounter;
@@ -69,13 +68,12 @@ public class ExtensibleArrayIndex implements ChunkIndex {
 	private final int maxNumberOfElementsInDataBlockPageBits;
 	private final int extensibleArrayElementSize;
 
-	private int elementCounter = 0;
+	private long elementCounter = 0;
 
 	public ExtensibleArrayIndex(HdfBackingStorage hdfBackingStorage, long address, DatasetInfo datasetInfo) {
 		this.headerAddress = address;
 		this.unfilteredChunkSize = datasetInfo.getChunkSizeInBytes();
-		this.datasetDimensions = datasetInfo.getDatasetDimensions();
-		this.chunkDimensions = datasetInfo.getChunkDimensions();
+		this.indexLayout = new ArrayIndexLayout(datasetInfo);
 
 		final int headerSize = 16 + hdfBackingStorage.getSizeOfOffsets() + 6 * hdfBackingStorage.getSizeOfLengths();
 		final ByteBuffer bb = hdfBackingStorage.readBufferFromAddress(address, headerSize);
@@ -108,35 +106,47 @@ public class ExtensibleArrayIndex implements ChunkIndex {
 		secondaryBlockPointerCounter = new ExtensibleArraySecondaryBlockPointerCounter(minNumberOfDataBlockPointers);
 		maxNumberOfElementsInDataBlockPageBits = bb.get();
 
-		numberOfSecondaryBlocks = Utils.readBytesAsUnsignedInt(bb, hdfBackingStorage.getSizeOfLengths());
+		// The first secondary blocks are not stored, their data block addresses are directly in the index block
+		numberOfSecondaryBlockAddresses = 1 + maxNumberOfElementsBits - log2(minNumberOfElementsInDataBlock)
+			- 2 * log2(minNumberOfDataBlockPointers);
+
+		final int numberOfSecondaryBlocks = Utils.readBytesAsUnsignedInt(bb, hdfBackingStorage.getSizeOfLengths());
 		secondaryBlockSize = Utils.readBytesAsUnsignedInt(bb, hdfBackingStorage.getSizeOfLengths());
 		final int numberOfDataBlocks = Utils.readBytesAsUnsignedInt(bb, hdfBackingStorage.getSizeOfLengths());
 		dataBlockSize = Utils.readBytesAsUnsignedInt(bb, hdfBackingStorage.getSizeOfLengths());
 
-		final int maxIndexSet = Utils.readBytesAsUnsignedInt(bb, hdfBackingStorage.getSizeOfLengths());
-		chunks = new ArrayList<>(maxIndexSet);
+		maxIndexSet = Utils.readBytesAsUnsignedInt(bb, hdfBackingStorage.getSizeOfLengths());
+		chunks = new ArrayList<>();
 
-		numberOfElements = Utils.readBytesAsUnsignedInt(bb, hdfBackingStorage.getSizeOfLengths());
+		final int numberOfElements = Utils.readBytesAsUnsignedInt(bb, hdfBackingStorage.getSizeOfLengths());
 
-		final int indexBlockAddress = Utils.readBytesAsUnsignedInt(bb, hdfBackingStorage.getSizeOfLengths());
+		final long indexBlockAddress = Utils.readBytesAsUnsignedLong(bb, hdfBackingStorage.getSizeOfOffsets());
 
-		new ExtensibleArrayIndexBlock(hdfBackingStorage, indexBlockAddress);
+		// There is no index block if no chunk has been added to the index
+		if (indexBlockAddress != UNDEFINED_ADDRESS) {
+			new ExtensibleArrayIndexBlock(hdfBackingStorage, indexBlockAddress);
+		}
 
 		// Checksum
 		bb.rewind();
 		ChecksumUtils.validateChecksum(bb);
 	}
 
+	private static int log2(int value) {
+		return 31 - Integer.numberOfLeadingZeros(value);
+	}
+
 	private class ExtensibleArrayIndexBlock {
 
 		private ExtensibleArrayIndexBlock(HdfBackingStorage hdfBackingStorage, long address) {
 
+			final int numberOfDataBlockAddresses = 2 * (minNumberOfDataBlockPointers - 1);
+
 			// Figure out the size of the index block
 			final long headerSize = 6L + hdfBackingStorage.getSizeOfOffsets()
-				// TODO need to handle filtered elements
-				+ (long) hdfBackingStorage.getSizeOfOffsets() * numberOfElementsInIndexBlock // direct chunk pointers
-				+ 6L * extensibleArrayElementSize // Always up to 6 data block pointers are in the index block
-				+ (long) numberOfSecondaryBlocks * hdfBackingStorage.getSizeOfOffsets() // Secondary block addresses.
+				+ (long) extensibleArrayElementSize * numberOfElementsInIndexBlock // direct chunk pointers
+				+ (long) numberOfDataBlockAddresses * hdfBackingStorage.getSizeOfOffsets() // Data block addresses
+				+ (long) numberOfSecondaryBlockAddresses * hdfBackingStorage.getSizeOfOffsets() // Secondary block addresses.
 				+ 4; // checksum
 
 
@@ -161,39 +171,57 @@ public class ExtensibleArrayIndex implements ChunkIndex {
 			}
 
 			// Elements in Index block
-			boolean readElement = true;
-			for (int i = 0; readElement && i < numberOfElementsInIndexBlock; i++) {
-				readElement = readElement(bb, hdfBackingStorage);
+			for (int i = 0; i < numberOfElementsInIndexBlock; i++) {
+				readElement(bb, hdfBackingStorage);
 			}
 
-			// Guard against all the elements having already been read
-			if (readElement && numberOfElements > numberOfElementsInIndexBlock) {
-				// Upto 6 data block pointers directly in the index block
-				for (int i = 0; i < 6; i++) {
-					final long dataBlockAddress = readBytesAsUnsignedLong(bb, hdfBackingStorage.getSizeOfOffsets());
-					if (dataBlockAddress == UNDEFINED_ADDRESS) {
-						break; // There was less than 6 data blocks for the full dataset
-					}
-					new ExtensibleArrayDataBlock(hdfBackingStorage, dataBlockAddress);
-				}
+			// Data blocks with addresses directly in the index block
+			for (int i = 0; i < numberOfDataBlockAddresses && elementCounter < maxIndexSet; i++) {
+				readDataBlock(bb, hdfBackingStorage);
 			}
 
 			// Now read secondary blocks
-			for (int i = 0; i < numberOfSecondaryBlocks; i++) {
+			bb.position(bb.limit() - 4 - numberOfSecondaryBlockAddresses * hdfBackingStorage.getSizeOfOffsets());
+			for (int i = 0; i < numberOfSecondaryBlockAddresses && elementCounter < maxIndexSet; i++) {
 				final long secondaryBlockAddress = readBytesAsUnsignedLong(bb, hdfBackingStorage.getSizeOfOffsets());
-				new ExtensibleArraySecondaryBlock(hdfBackingStorage, secondaryBlockAddress);
+				final int numberOfPointers = secondaryBlockPointerCounter.getNextNumberOfPointers();
+				if (secondaryBlockAddress == UNDEFINED_ADDRESS) {
+					// None of the chunks in this secondary block have been written
+					for (int j = 0; j < numberOfPointers; j++) {
+						elementCounter += dataBlockElementCounter.getNextNumberOfChunks();
+					}
+				} else {
+					new ExtensibleArraySecondaryBlock(hdfBackingStorage, secondaryBlockAddress, numberOfPointers);
+				}
 			}
 
 			// Checksum
-			int checksum = bb.getInt();
-			// TODO checksums always seem to be 0 or -1?
+			bb.rewind();
+			ChecksumUtils.validateChecksum(bb);
+		}
+
+		/**
+		 * Reads a data block address from the buffer and then the elements in that data block.
+		 */
+		private void readDataBlock(ByteBuffer bb, HdfBackingStorage hdfBackingStorage) {
+			final int numberOfElementsInDataBlock = dataBlockElementCounter.getNextNumberOfChunks();
+			if (numberOfElementsInDataBlock > 1 << maxNumberOfElementsInDataBlockPageBits) {
+				throw new UnsupportedHdfException("Paged extensible array data blocks are not supported");
+			}
+
+			final long dataBlockAddress = readBytesAsUnsignedLong(bb, hdfBackingStorage.getSizeOfOffsets());
+			if (dataBlockAddress == UNDEFINED_ADDRESS) {
+				// None of the chunks in this data block have been written
+				elementCounter += numberOfElementsInDataBlock;
+			} else {
+				new ExtensibleArrayDataBlock(hdfBackingStorage, dataBlockAddress, numberOfElementsInDataBlock);
+			}
 		}
 
 		private class ExtensibleArrayDataBlock {
 
-			private ExtensibleArrayDataBlock(HdfBackingStorage hdfBackingStorage, long address) {
+			private ExtensibleArrayDataBlock(HdfBackingStorage hdfBackingStorage, long address, int numberOfElementsInDataBlock) {
 
-				final int numberOfElementsInDataBlock = dataBlockElementCounter.getNextNumberOfChunks();
 				final long headerSize = 6L + hdfBackingStorage.getSizeOfOffsets() + blockOffsetSize
 					+ (long) numberOfElementsInDataBlock * extensibleArrayElementSize // elements (chunks)
 					+ 4; // checksum
@@ -223,9 +251,8 @@ public class ExtensibleArrayIndex implements ChunkIndex {
 				// Page bitmap
 
 				// Data block addresses
-				boolean readElement = true;
-				for (int i = 0; readElement && i < numberOfElementsInDataBlock; i++) {
-					readElement = readElement(bb, hdfBackingStorage);
+				for (int i = 0; i < numberOfElementsInDataBlock; i++) {
+					readElement(bb, hdfBackingStorage);
 				}
 
 				// Checksum
@@ -237,13 +264,12 @@ public class ExtensibleArrayIndex implements ChunkIndex {
 
 		private class ExtensibleArraySecondaryBlock {
 
-			private ExtensibleArraySecondaryBlock(HdfBackingStorage hdfBackingStorage, long address) {
+			private ExtensibleArraySecondaryBlock(HdfBackingStorage hdfBackingStorage, long address, int numberOfPointers) {
 
-				final int numberOfPointers = secondaryBlockPointerCounter.getNextNumberOfPointers();
 				final long secondaryBlockSize = 6L + hdfBackingStorage.getSizeOfOffsets() +
 					blockOffsetSize +
 					// Page Bitmap ?
-					(long) numberOfPointers * extensibleArrayElementSize +
+					(long) numberOfPointers * hdfBackingStorage.getSizeOfOffsets() +
 					4; // checksum
 
 
@@ -273,47 +299,34 @@ public class ExtensibleArrayIndex implements ChunkIndex {
 
 				// Data block addresses
 				for (int i = 0; i < numberOfPointers; i++) {
-					long dataBlockAddress = readBytesAsUnsignedLong(bb, hdfBackingStorage.getSizeOfOffsets());
-					if (dataBlockAddress == UNDEFINED_ADDRESS) {
-						break; // This is the last secondary block and not full.
-					}
-					new ExtensibleArrayDataBlock(hdfBackingStorage, dataBlockAddress);
+					readDataBlock(bb, hdfBackingStorage);
 				}
 
 				// Checksum
-				int checksum = bb.getInt();
-				if (checksum != UNDEFINED_ADDRESS) {
-					bb.limit(bb.position());
-					bb.rewind();
-					ChecksumUtils.validateChecksum(bb);
-				}
+				bb.rewind();
+				ChecksumUtils.validateChecksum(bb);
 			}
 
 		}
 
 
 		/**
-		 * Reads an element from the buffer and adds it to the chunks list.
+		 * Reads an element from the buffer and adds it to the chunks list, if the chunk has been written.
 		 *
 		 * @param bb                buffer to read from
 		 * @param hdfBackingStorage the HDF file channel
-		 * @return true if element was read false otherwise
 		 */
-		private boolean readElement(ByteBuffer bb, HdfBackingStorage hdfBackingStorage) {
+		private void readElement(ByteBuffer bb, HdfBackingStorage hdfBackingStorage) {
+			final long elementIndex = elementCounter++;
 			final long chunkAddress = readBytesAsUnsignedLong(bb, hdfBackingStorage.getSizeOfOffsets());
-			if (chunkAddress != UNDEFINED_ADDRESS) {
-				final long[] chunkOffset = Utils.chunkIndexToChunkOffset(elementCounter, chunkDimensions, datasetDimensions);
-				if (filtered) { // Filtered
-					final int chunkSizeInBytes = Utils.readBytesAsUnsignedInt(bb, extensibleArrayElementSize - hdfBackingStorage.getSizeOfOffsets() - 4);
-					final BitSet filterMask = BitSet.valueOf(new byte[]{bb.get(), bb.get(), bb.get(), bb.get()});
-					chunks.add(new ChunkImpl(chunkAddress, chunkSizeInBytes, chunkOffset, filterMask));
-				} else { // Not filtered
-					chunks.add(new ChunkImpl(chunkAddress, unfilteredChunkSize, chunkOffset));
+			if (filtered) { // Filtered
+				final int chunkSizeInBytes = Utils.readBytesAsUnsignedInt(bb, extensibleArrayElementSize - hdfBackingStorage.getSizeOfOffsets() - 4);
+				final BitSet filterMask = BitSet.valueOf(new byte[]{bb.get(), bb.get(), bb.get(), bb.get()});
+				if (chunkAddress != UNDEFINED_ADDRESS) {
+					chunks.add(new ChunkImpl(chunkAddress, chunkSizeInBytes, indexLayout.getChunkOffset(elementIndex), filterMask));
 				}
-				elementCounter++;
-				return true;
-			} else {
-				return false;
+			} else if (chunkAddress != UNDEFINED_ADDRESS) { // Not filtered
+				chunks.add(new ChunkImpl(chunkAddress, unfilteredChunkSize, indexLayout.getChunkOffset(elementIndex)));
 			}
 		}
 

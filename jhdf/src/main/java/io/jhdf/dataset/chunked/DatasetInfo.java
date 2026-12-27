@@ -20,11 +20,20 @@ public class DatasetInfo {
 
 	private final int chunkSizeInBytes;
 	private final long[] datasetDimensions;
+	private final long[] maxDimensions;
 	private final int[] chunkDimensions;
 
+	/**
+	 * Creates info for a dataset which can't be resized i.e. its maximum dimensions are its current dimensions.
+	 */
 	public DatasetInfo(int chunkSizeInBytes, long[] datasetDimensions, int[] chunkDimensions) {
+		this(chunkSizeInBytes, datasetDimensions, datasetDimensions, chunkDimensions);
+	}
+
+	public DatasetInfo(int chunkSizeInBytes, long[] datasetDimensions, long[] maxDimensions, int[] chunkDimensions) {
 		this.chunkSizeInBytes = chunkSizeInBytes;
 		this.datasetDimensions = ArrayUtils.clone(datasetDimensions);
+		this.maxDimensions = ArrayUtils.clone(maxDimensions);
 		this.chunkDimensions = ArrayUtils.clone(chunkDimensions);
 	}
 
@@ -34,6 +43,15 @@ public class DatasetInfo {
 
 	public long[] getDatasetDimensions() {
 		return ArrayUtils.clone(datasetDimensions);
+	}
+
+	/**
+	 * Gets the maximum dimensions of the dataset. Unlimited dimensions are -1.
+	 *
+	 * @return the maximum dimensions
+	 */
+	public long[] getMaxDimensions() {
+		return ArrayUtils.clone(maxDimensions);
 	}
 
 	public int[] getChunkDimensions() {

@@ -23,6 +23,7 @@ public class ImplicitChunkIndex implements ChunkIndex {
 
 	private final int chunkSize;
 	private final long[] datasetDimensions;
+	private final long[] maxDimensions;
 	private final int[] chunkDimensions;
 	private final long baseAddress;
 
@@ -30,6 +31,7 @@ public class ImplicitChunkIndex implements ChunkIndex {
 		this.baseAddress = baseAddress;
 		this.chunkSize = datasetInfo.getChunkSizeInBytes();
 		this.datasetDimensions = datasetInfo.getDatasetDimensions();
+		this.maxDimensions = datasetInfo.getMaxDimensions();
 		this.chunkDimensions = datasetInfo.getChunkDimensions();
 	}
 
@@ -53,11 +55,10 @@ public class ImplicitChunkIndex implements ChunkIndex {
 							throw new NoSuchElementException();
 						}
 						long chunkIndex = index++;
+						long[] chunkOffset = Utils.chunkIndexToChunkOffset(chunkIndex, chunkDimensions, datasetDimensions);
 						long chunkAddress = ArithmeticUtils.addExact(baseAddress,
-							ArithmeticUtils.multiplyExact(chunkIndex, (long) chunkSize));
-						return new ChunkImpl(chunkAddress,
-							chunkSize,
-							Utils.chunkIndexToChunkOffset(chunkIndex, chunkDimensions, datasetDimensions));
+							ArithmeticUtils.multiplyExact(getStorageIndex(chunkOffset), (long) chunkSize));
+						return new ChunkImpl(chunkAddress, chunkSize, chunkOffset);
 					}
 				};
 			}
@@ -72,6 +73,19 @@ public class ImplicitChunkIndex implements ChunkIndex {
 				return totalChunks == 0;
 			}
 		};
+	}
+
+	/**
+	 * Storage is allocated for all the chunks of the maximum dimensions, in row-major order.
+	 */
+	private long getStorageIndex(long[] chunkOffset) {
+		long storageIndex = 0;
+		for (int i = 0; i < chunkOffset.length; i++) {
+			final long maxChunksInDim = Utils.totalChunks(new long[]{maxDimensions[i]}, new int[]{chunkDimensions[i]});
+			storageIndex = ArithmeticUtils.addExact(ArithmeticUtils.multiplyExact(storageIndex, maxChunksInDim),
+				chunkOffset[i] / chunkDimensions[i]);
+		}
+		return storageIndex;
 	}
 
 }
