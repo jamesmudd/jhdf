@@ -192,7 +192,7 @@ public interface Dataset extends Node {
 	 *
 	 * @return the fill value of the dataset or <code>null</code> if not defined
 	 */
-	Object getFillValue();
+	@Nullable Object getFillValue();
 
 	/**
 	 * Gets the filters applied to this dataset with the corresponding filter data.
