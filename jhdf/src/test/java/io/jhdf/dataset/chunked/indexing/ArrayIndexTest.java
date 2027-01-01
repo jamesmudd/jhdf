@@ -30,6 +30,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 class ArrayIndexTest {
 
 	private static final String HDF5_TEST_FILE_NAME = "array_index_datasets.hdf5";
+	private static final String SIZE_OF_LENGTHS_4_TEST_FILE_NAME = "array_index_size_of_lengths_4.hdf5";
 
 	private static HdfFile hdfFile;
 
@@ -56,7 +57,22 @@ class ArrayIndexTest {
 		"filtered/extensible_array_unlimited_dim_2",
 	})
 	void testMaxDimensionsDifferentToDimensions(String path) {
-		verifyDataset(path, i -> true);
+		verifyDataset(hdfFile.getDatasetByPath(path), i -> true);
+	}
+
+	@ParameterizedTest
+	@ValueSource(strings = {
+		"max_dims",
+		"unlimited_dim_1",
+		"unlimited_dim_2",
+	})
+	void testUnlimitedDimensionWithSizeOfLengths4(String path) {
+		try (HdfFile sizeOfLengths4File = loadTestHdfFile(SIZE_OF_LENGTHS_4_TEST_FILE_NAME)) {
+			Dataset dataset = sizeOfLengths4File.getDatasetByPath(path);
+
+			assertThat(dataset.getMaxSize()).contains(-1L);
+			verifyDataset(dataset, i -> true);
+		}
 	}
 
 	@ParameterizedTest
@@ -69,7 +85,7 @@ class ArrayIndexTest {
 		"filtered/extensible_array_sparse",
 	})
 	void testChunksNotWritten(String path) {
-		verifyDataset(path, i -> i == 0 || (i >= 6 && i < 8) || i >= 2990);
+		verifyDataset(hdfFile.getDatasetByPath(path), i -> i == 0 || (i >= 6 && i < 8) || i >= 2990);
 	}
 
 	@ParameterizedTest
@@ -90,8 +106,7 @@ class ArrayIndexTest {
 	/**
 	 * Each written element is its flat index, the others are 0
 	 */
-	private void verifyDataset(String path, IntPredicate written) {
-		Dataset dataset = hdfFile.getDatasetByPath(path);
+	private void verifyDataset(Dataset dataset, IntPredicate written) {
 		int[] expected = IntStream.range(0, Math.toIntExact(dataset.getSize()))
 			.map(i -> written.test(i) ? i : 0)
 			.toArray();

@@ -12,12 +12,16 @@ package io.jhdf.object.message;
 
 import io.jhdf.Superblock;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.nio.ByteBuffer;
 
 import static java.nio.ByteOrder.LITTLE_ENDIAN;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
 class DataSpaceTest {
 
@@ -41,6 +45,36 @@ class DataSpaceTest {
 		DataSpace dataSpace = readDataSpace(new long[] {5}, new long[] {maxSize});
 
 		assertThat(dataSpace.getDimensions()).containsExactly(5);
+		assertThat(dataSpace.getMaxSizes()).containsExactly(maxSize);
+	}
+
+	@ParameterizedTest
+	@ValueSource(ints = {2, 4, 8})
+	void readsUnlimitedMaxSizeForAllSizesOfLengths(int sizeOfLengths) {
+		Superblock superblock = mock(Superblock.class);
+		when(superblock.getSizeOfLengths()).thenReturn(sizeOfLengths);
+
+		ByteBuffer bb = ByteBuffer.allocate(4 + 4 * sizeOfLengths + Long.BYTES).order(LITTLE_ENDIAN);
+		bb.put(new byte[] {2, 2, 1, 1}); // version, number of dimensions, flags (max sizes present), simple dataspace
+		// Each value overwrites the unused bytes of the one before
+		long[] values = {5, 7, -1, 20};
+		for (int i = 0; i < values.length; i++) {
+			bb.putLong(4 + i * sizeOfLengths, values[i]);
+		}
+		bb.rewind();
+
+		DataSpace dataSpace = DataSpace.readDataSpace(bb, superblock);
+
+		assertThat(dataSpace.getDimensions()).containsExactly(5, 7);
+		assertThat(dataSpace.getMaxSizes()).containsExactly(-1L, 20L);
+	}
+
+	@Test
+	void doesNotReadLargeMaxSizeAsUnlimited() {
+		long maxSize = 0xFFFFFFFFL; // Would be unlimited if the size of lengths was 4
+
+		DataSpace dataSpace = readDataSpace(new long[] {5}, new long[] {maxSize});
+
 		assertThat(dataSpace.getMaxSizes()).containsExactly(maxSize);
 	}
 

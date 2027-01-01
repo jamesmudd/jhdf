@@ -52,3 +52,14 @@ with h5py.File('array_index_datasets.hdf5', 'w', libver=('v110', 'v110')) as f:
 
     # Implicit indexes can't be filtered
     create_dataset(f['unfiltered'], 'implicit_max_dims', (5, 7), (9, 20), (2, 3), early=True)
+
+# Extensible arrays where the size of lengths is 4, the value of an unlimited dimension in the file depends on it
+# The HDF5 library can write these datasets but not open them again: "didn't find unlimited dimension"
+fcpl = h5py.h5p.create(h5py.h5p.FILE_CREATE)
+fcpl.set_sizes(8, 4)
+fapl = h5py.h5p.create(h5py.h5p.FILE_ACCESS)
+fapl.set_libver_bounds(h5py.h5f.LIBVER_V110, h5py.h5f.LIBVER_V110)
+with h5py.File(h5py.h5f.create(b'array_index_size_of_lengths_4.hdf5', h5py.h5f.ACC_TRUNC, fcpl, fapl)) as f:
+    create_dataset(f, 'max_dims', (5, 7), (None, 20), (2, 3))
+    create_dataset(f, 'unlimited_dim_1', (5, 7), (5, None), (2, 3))
+    create_dataset(f, 'unlimited_dim_2', (3, 5, 7), (4, 9, None), (2, 2, 3))
