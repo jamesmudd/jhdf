@@ -22,6 +22,7 @@ import java.util.BitSet;
 public class DataSpace {
 
 	private static final int MAX_SIZES_PRESENT_BIT = 0;
+	private static final long UNLIMITED = -1L;
 	private final byte version;
 	private final boolean maxSizesPresent;
 	private final long[] dimensions;
@@ -61,7 +62,7 @@ public class DataSpace {
 		if (maxSizesPresent) {
 			maxSizes = new long[numberOfDimensions];
 			for (int i = 0; i < numberOfDimensions; i++) {
-				maxSizes[i] = Utils.readBytesAsUnsignedLong(bb, sb.getSizeOfLengths());
+				maxSizes[i] = readMaxSize(bb, sb.getSizeOfLengths());
 			}
 		} else {
 			maxSizes = dimensions.clone();
@@ -76,6 +77,17 @@ public class DataSpace {
 		this.dimensions = dimensions;
 		this.maxSizes = maxSizes;
 		this.type = type;
+	}
+
+	/**
+	 * An unlimited max size has all its bits set, so its value depends on the size of lengths. It is always returned as -1.
+	 */
+	private static long readMaxSize(ByteBuffer bb, int sizeOfLengths) {
+		final long maxSize = Utils.readBytesAsUnsignedLong(bb, sizeOfLengths);
+		if (sizeOfLengths < Long.BYTES && maxSize == (1L << (sizeOfLengths * Byte.SIZE)) - 1) {
+			return UNLIMITED;
+		}
+		return maxSize;
 	}
 
 	public static DataSpace readDataSpace(ByteBuffer bb, Superblock sb) {

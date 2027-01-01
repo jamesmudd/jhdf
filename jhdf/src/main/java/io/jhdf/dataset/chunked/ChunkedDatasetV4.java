@@ -73,7 +73,7 @@ public class ChunkedDatasetV4 extends ChunkedDatasetBase {
 		protected Map<ChunkOffset, Chunk> initialize() {
 			logger.debug("Creating chunk lookup for '{}'", getPath());
 
-			final DatasetInfo datasetInfo = new DatasetInfo(getChunkSizeInBytes(), getDimensionsAsLong(), getChunkDimensions());
+			final DatasetInfo datasetInfo = new DatasetInfo(getChunkSizeInBytes(), getDimensionsAsLong(), getMaxSize(), getChunkDimensions());
 			final ChunkIndex chunkIndex;
 
 			if (layoutMessage.getAddress() == Constants.UNDEFINED_ADDRESS) {

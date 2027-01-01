@@ -97,7 +97,7 @@ public interface Dataset extends Node {
 
 	/**
 	 * Gets the max size of this dataset. If not specified this will be equal to
-	 * {@link #getDimensions()}
+	 * {@link #getDimensions()}. Unlimited dimensions are -1.
 	 *
 	 * @return the max size of this dataset
 	 */

@@ -27,7 +27,10 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.BitSet;
 import java.util.Collection;
+import java.util.Collections;
 import java.util.List;
+
+import static io.jhdf.Constants.UNDEFINED_ADDRESS;
 
 public class FixedArrayIndex implements ChunkIndex {
 
@@ -39,8 +42,7 @@ public class FixedArrayIndex implements ChunkIndex {
 	private final long address;
 	private final int unfilteredChunkSize;
 
-	private final long[] datasetDimensions;
-	private final int[] chunkDimensions;
+	private final ArrayIndexLayout indexLayout;
 
 	private final int clientId;
 	private final int entrySize;
@@ -55,8 +57,7 @@ public class FixedArrayIndex implements ChunkIndex {
 	public FixedArrayIndex(HdfBackingStorage hdfBackingStorage, long address, DatasetInfo datasetInfo) {
 		this.address = address;
 		this.unfilteredChunkSize = datasetInfo.getChunkSizeInBytes();
-		this.datasetDimensions = datasetInfo.getDatasetDimensions();
-		this.chunkDimensions = datasetInfo.getChunkDimensions();
+		this.indexLayout = new ArrayIndexLayout(datasetInfo);
 
 		final int headerSize = 12 + hdfBackingStorage.getSizeOfOffsets() + hdfBackingStorage.getSizeOfLengths();
 		final ByteBuffer bb = hdfBackingStorage.readBufferFromAddress(address, headerSize);
@@ -180,6 +181,14 @@ public class FixedArrayIndex implements ChunkIndex {
 			for(int page = 0; page < pages; page++) {
 				final int currentPageSize = getCurrentPageSize(page);
 
+				if (!isPageInitialized(pageBitmap, page)) {
+					// None of the chunks in this page have been written, so its contents are undefined
+					bb.position(bb.position() + currentPageSize * FixedArrayIndex.this.entrySize + 4);
+					bb.mark();
+					chunkIndex += currentPageSize;
+					continue;
+				}
+
 				if (dataBlockclientId == 0) { // Not filtered
 					for (int i = 0; i < currentPageSize; i++) {
 						readUnfiltered(hdfBackingStorage.getSizeOfOffsets(), bb, chunkIndex++);
@@ -193,6 +202,11 @@ public class FixedArrayIndex implements ChunkIndex {
 				}
 				ChecksumUtils.validateChecksumFromMark(bb);
 			}
+		}
+
+		private boolean isPageInitialized(byte[] pageBitmap, int page) {
+			// The first page is the most significant bit
+			return (pageBitmap[page / 8] & (0x80 >> (page % 8))) != 0;
 		}
 
 		private int getCurrentPageSize(int page) {
@@ -215,20 +229,26 @@ public class FixedArrayIndex implements ChunkIndex {
 			final long chunkAddress = Utils.readBytesAsUnsignedLong(bb, hdfBackingStorage.getSizeOfOffsets());
 			final int chunkSizeInBytes = Utils.readBytesAsUnsignedInt(bb, FixedArrayIndex.this.entrySize - hdfBackingStorage.getSizeOfOffsets() - 4);
 			final BitSet filterMask = BitSet.valueOf(new byte[]{bb.get(), bb.get(), bb.get(), bb.get()});
-			final long[] chunkOffset = Utils.chunkIndexToChunkOffset(i, FixedArrayIndex.this.chunkDimensions, FixedArrayIndex.this.datasetDimensions);
 
-			chunks.add(new ChunkImpl(chunkAddress, chunkSizeInBytes, chunkOffset, filterMask));
+			if (chunkAddress != UNDEFINED_ADDRESS) { // Otherwise this chunk has not been written
+				chunks.add(new ChunkImpl(chunkAddress, chunkSizeInBytes, indexLayout.getChunkOffset(i), filterMask));
+			}
 		}
 
 		private void readUnfiltered(int sizeOfOffsets, ByteBuffer bb, int chunkIndex) {
 			final long chunkAddress = Utils.readBytesAsUnsignedLong(bb, sizeOfOffsets);
-			final long[] chunkOffset = Utils.chunkIndexToChunkOffset(chunkIndex, FixedArrayIndex.this.chunkDimensions, FixedArrayIndex.this.datasetDimensions);
-			chunks.add(new ChunkImpl(chunkAddress, FixedArrayIndex.this.unfilteredChunkSize, chunkOffset));
+			if (chunkAddress != UNDEFINED_ADDRESS) { // Otherwise this chunk has not been written
+				chunks.add(new ChunkImpl(chunkAddress, FixedArrayIndex.this.unfilteredChunkSize, indexLayout.getChunkOffset(chunkIndex)));
+			}
 		}
 	}
 
 	@Override
 	public Collection<Chunk> getAllChunks() {
+		if (dataBlockAddress == UNDEFINED_ADDRESS) {
+			// There is no data block if no chunk has been added to the index
+			return Collections.emptyList();
+		}
 		try {
 			return this.dataBlockInitializer.get().chunks;
 		} catch (ConcurrentException e) {
